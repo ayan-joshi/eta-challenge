@@ -111,14 +111,28 @@ def main() -> None:
         if not p.exists():
             raise SystemExit(f"Missing {p.name}. Run `python data/download_data.py` first.")
 
-    print("Loading data...")
-    train = pd.read_parquet(DATA_DIR / "train.parquet")
-    dev   = pd.read_parquet(DATA_DIR / "dev.parquet")
-    print(f"  train: {len(train):,}  dev: {len(dev):,}")
+    # Use the 1M sample by default to avoid OOM on constrained machines.
+    # Zone-pair stats are always built from the full training set for accuracy.
+    sample_path = DATA_DIR / "sample_1M.parquet"
+    train_path  = DATA_DIR / "train.parquet"
+    use_full    = "--full" in __import__("sys").argv
 
-    print("Building zone-pair lookup tables...")
-    tables = build_lookup_tables(train)
-    print(f"  {len(tables['pair_median']):,} unique zone pairs")
+    print("Loading data...")
+    # Always build lookup tables from full training data for accurate medians.
+    print("  reading full train for lookup tables...")
+    train_full = pd.read_parquet(train_path, columns=["pickup_zone", "dropoff_zone", "duration_seconds"])
+    tables = build_lookup_tables(train_full)
+    del train_full
+
+    fit_path = train_path if use_full else sample_path
+    if not use_full and not sample_path.exists():
+        raise SystemExit("Missing sample_1M.parquet. Run `python data/download_data.py` first.")
+    print(f"  reading {'full' if use_full else '1M sample'} for model fitting...")
+    train = pd.read_parquet(fit_path)
+    dev   = pd.read_parquet(DATA_DIR / "dev.parquet")
+    print(f"  fit rows: {len(train):,}  dev: {len(dev):,}")
+
+    print(f"  {len(tables['pair_median']):,} unique zone pairs in lookup tables")
 
     print("Engineering features...")
     X_train = engineer_features(train, tables)

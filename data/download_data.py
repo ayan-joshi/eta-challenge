@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.request import urlretrieve
 
+import numpy as np
 import pandas as pd
 
 BASE_URL = "https://d37ci6vzurychx.cloudfront.net/trip-data"
@@ -40,22 +41,18 @@ def download_month(yyyymm: str) -> Path:
     return out
 
 
-def clean(paths: list[Path]) -> pd.DataFrame:
-    frames = []
-    for p in paths:
-        df = pd.read_parquet(
-            p,
-            columns=[
-                "tpep_pickup_datetime",
-                "tpep_dropoff_datetime",
-                "PULocationID",
-                "DOLocationID",
-                "passenger_count",
-            ],
-        )
-        frames.append(df)
-    df = pd.concat(frames, ignore_index=True)
-
+def clean_month(p: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Read, clean, and split one monthly file into train/dev. Low-memory."""
+    df = pd.read_parquet(
+        p,
+        columns=[
+            "tpep_pickup_datetime",
+            "tpep_dropoff_datetime",
+            "PULocationID",
+            "DOLocationID",
+            "passenger_count",
+        ],
+    )
     duration = (
         df["tpep_dropoff_datetime"] - df["tpep_pickup_datetime"]
     ).dt.total_seconds()
@@ -76,35 +73,63 @@ def clean(paths: list[Path]) -> pd.DataFrame:
         & (clean_df["dropoff_zone"].between(1, 265))
         & (clean_df["_ts"].dt.year == 2023)
     )
-    return clean_df.loc[mask].reset_index(drop=True)
-
-
-def split(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    train = df[df["_ts"] < CUTOFF].drop(columns=["_ts"]).reset_index(drop=True)
-    dev = df[df["_ts"] >= CUTOFF].drop(columns=["_ts"]).reset_index(drop=True)
+    clean_df = clean_df.loc[mask]
+    train = clean_df[clean_df["_ts"] < CUTOFF].drop(columns=["_ts"]).reset_index(drop=True)
+    dev   = clean_df[clean_df["_ts"] >= CUTOFF].drop(columns=["_ts"]).reset_index(drop=True)
     return train, dev
 
 
 def main() -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    # Explicit schema so ParquetWriter never infers from an empty chunk.
+    SCHEMA = pa.schema([
+        ("pickup_zone",      pa.int32()),
+        ("dropoff_zone",     pa.int32()),
+        ("requested_at",     pa.string()),
+        ("passenger_count",  pa.int8()),
+        ("duration_seconds", pa.float64()),
+    ])
+
     print("Step 1: download monthly parquets")
     paths = [download_month(m) for m in MONTHS]
 
-    print("\nStep 2: clean & combine")
-    df = clean(paths)
-    print(f"  cleaned: {len(df):,} trips")
+    print("\nStep 2: clean & combine (streaming — one month at a time)")
+    train_total = dev_total = 0
+    train_out = DATA_DIR / "train.parquet"
+    dev_out   = DATA_DIR / "dev.parquet"
 
-    print("\nStep 3: train/dev split")
-    train, dev = split(df)
-    train.to_parquet(DATA_DIR / "train.parquet", index=False)
-    dev.to_parquet(DATA_DIR / "dev.parquet", index=False)
-    print(f"  train.parquet: {len(train):,} rows")
-    print(f"  dev.parquet:   {len(dev):,} rows")
+    with pq.ParquetWriter(train_out, SCHEMA) as train_writer, \
+         pq.ParquetWriter(dev_out,   SCHEMA) as dev_writer:
+        for p in paths:
+            print(f"  processing {p.name}...")
+            train_chunk, dev_chunk = clean_month(p)
+            train_total += len(train_chunk)
+            dev_total   += len(dev_chunk)
+            train_writer.write_table(pa.Table.from_pandas(train_chunk, schema=SCHEMA, preserve_index=False))
+            dev_writer.write_table(  pa.Table.from_pandas(dev_chunk,   schema=SCHEMA, preserve_index=False))
 
-    print("\nStep 4: 1M-row training sample")
-    sample = train.sample(n=min(SAMPLE_SIZE, len(train)), random_state=42)
-    sample.reset_index(drop=True).to_parquet(
-        DATA_DIR / "sample_1M.parquet", index=False
-    )
+    print(f"  train.parquet: {train_total:,} rows")
+    print(f"  dev.parquet:   {dev_total:,} rows")
+
+    print("\nStep 3: 1M-row training sample (memory-efficient)")
+    pf = pq.ParquetFile(train_out)
+    n_target = min(SAMPLE_SIZE, train_total)
+    rng = np.random.default_rng(42)
+    chunks = []
+    collected = 0
+    for batch in pf.iter_batches(batch_size=500_000):
+        chunk = batch.to_pandas()
+        need = n_target - collected
+        if need <= 0:
+            break
+        take = min(need, max(1, int(len(chunk) * n_target / train_total)))
+        idx = rng.choice(len(chunk), size=min(take, len(chunk)), replace=False)
+        chunks.append(chunk.iloc[idx])
+        collected += len(chunks[-1])
+    sample = pd.concat(chunks, ignore_index=True)
+    sample.to_parquet(DATA_DIR / "sample_1M.parquet", index=False)
     print(f"  sample_1M.parquet: {len(sample):,} rows")
 
     print("\nDone. Next: `python baseline.py`")
