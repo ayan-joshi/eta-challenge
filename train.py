@@ -33,8 +33,22 @@ FEATURES = [
     "hour", "dow", "month", "half_hour",
     "is_rush", "is_late_night", "is_weekend",
     "zp_median", "zp_mean", "zp_logcount",
-    "pu_median", "passenger_count",
+    "pu_median", "do_median", "passenger_count",
 ]
+
+SHP_PATH = Path(__file__).parent / "data" / "taxi_zones" / "taxi_zones" / "taxi_zones.shp"
+
+
+def load_zone_centroids() -> dict[int, tuple[float, float]]:
+    import shapefile
+    shp = shapefile.Reader(str(SHP_PATH))
+    centroids: dict[int, tuple[float, float]] = {}
+    for rec, shape in zip(shp.records(), shp.shapes()):
+        pts = shape.points
+        cx = sum(p[0] for p in pts) / len(pts)
+        cy = sum(p[1] for p in pts) / len(pts)
+        centroids[int(rec["LocationID"])] = (cx, cy)
+    return centroids
 
 
 def build_lookup_tables(train: pd.DataFrame) -> dict:
@@ -43,12 +57,14 @@ def build_lookup_tables(train: pd.DataFrame) -> dict:
     pair_mean   = grp.mean().to_dict()
     pair_count  = grp.count().to_dict()
     pu_median   = train.groupby("pickup_zone")["duration_seconds"].median().to_dict()
+    do_median   = train.groupby("dropoff_zone")["duration_seconds"].median().to_dict()
     global_med  = float(train["duration_seconds"].median())
     return dict(
         pair_median=pair_median,
         pair_mean=pair_mean,
         pair_count=pair_count,
         pu_median=pu_median,
+        do_median=do_median,
         global_median=global_med,
     )
 
@@ -58,6 +74,7 @@ def engineer_features(df: pd.DataFrame, tables: dict) -> pd.DataFrame:
     pair_mean    = tables["pair_mean"]
     pair_count   = tables["pair_count"]
     pu_median    = tables["pu_median"]
+    do_median    = tables["do_median"]
     global_med   = tables["global_median"]
 
     ts  = pd.to_datetime(df["requested_at"])
@@ -82,6 +99,9 @@ def engineer_features(df: pd.DataFrame, tables: dict) -> pd.DataFrame:
     pu_med_feat = np.array(
         [pu_median.get(int(z), global_med) for z in pu], dtype=np.float32
     )
+    do_med_feat = np.array(
+        [do_median.get(int(z), global_med) for z in do], dtype=np.float32
+    )
 
     is_rush      = (((hour >= 7) & (hour < 9)) | ((hour >= 17) & (hour < 19))) & (dow < 5)
     is_late_night = (hour >= 22) | (hour < 5)
@@ -102,6 +122,7 @@ def engineer_features(df: pd.DataFrame, tables: dict) -> pd.DataFrame:
         "zp_mean":        zp_mean,
         "zp_logcount":    zp_logcount,
         "pu_median":      pu_med_feat,
+        "do_median":      do_med_feat,
         "passenger_count": df["passenger_count"].astype(np.int8).to_numpy(),
     })[FEATURES]
 
@@ -113,7 +134,7 @@ def main() -> None:
 
     # Use the 1M sample by default to avoid OOM on constrained machines.
     # Zone-pair stats are always built from the full training set for accuracy.
-    sample_path = DATA_DIR / "sample_1M.parquet"
+    sample_path = DATA_DIR / "sample_5M.parquet"
     train_path  = DATA_DIR / "train.parquet"
     use_full    = "--full" in __import__("sys").argv
 

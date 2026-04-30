@@ -4,5 +4,6 @@ pyarrow>=14,<25
 scikit-learn>=1.3,<2
 xgboost>=2.0,<4
 lightgbm>=4.0,<5
+pyshp>=2.3,<4
 tqdm>=4.66,<5
 pytest>=7.4,<10
