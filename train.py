@@ -33,6 +33,7 @@ FEATURES = [
     "hour", "dow", "month", "half_hour",
     "is_rush", "is_late_night", "is_weekend",
     "zp_median", "zp_mean", "zp_logcount",
+    "zp_hour_median",
     "pu_median", "do_median", "passenger_count",
 ]
 
@@ -59,10 +60,20 @@ def build_lookup_tables(train: pd.DataFrame) -> dict:
     pu_median   = train.groupby("pickup_zone")["duration_seconds"].median().to_dict()
     do_median   = train.groupby("dropoff_zone")["duration_seconds"].median().to_dict()
     global_med  = float(train["duration_seconds"].median())
+
+    # zone-pair × 3-hour bucket: captures time-of-day variation per route
+    hour_bucket = pd.to_datetime(train["requested_at"]).dt.hour // 3
+    grp_h = train.groupby(["pickup_zone", "dropoff_zone", hour_bucket])["duration_seconds"]
+    pair_hour_median = {
+        (int(pu), int(do), int(hb)): v
+        for (pu, do, hb), v in grp_h.median().items()
+    }
+
     return dict(
         pair_median=pair_median,
         pair_mean=pair_mean,
         pair_count=pair_count,
+        pair_hour_median=pair_hour_median,
         pu_median=pu_median,
         do_median=do_median,
         global_median=global_med,
@@ -70,12 +81,13 @@ def build_lookup_tables(train: pd.DataFrame) -> dict:
 
 
 def engineer_features(df: pd.DataFrame, tables: dict) -> pd.DataFrame:
-    pair_median  = tables["pair_median"]
-    pair_mean    = tables["pair_mean"]
-    pair_count   = tables["pair_count"]
-    pu_median    = tables["pu_median"]
-    do_median    = tables["do_median"]
-    global_med   = tables["global_median"]
+    pair_median      = tables["pair_median"]
+    pair_mean        = tables["pair_mean"]
+    pair_count       = tables["pair_count"]
+    pair_hour_median = tables["pair_hour_median"]
+    pu_median        = tables["pu_median"]
+    do_median        = tables["do_median"]
+    global_med       = tables["global_median"]
 
     ts  = pd.to_datetime(df["requested_at"])
     pu  = df["pickup_zone"].astype(int).to_numpy()
@@ -84,6 +96,7 @@ def engineer_features(df: pd.DataFrame, tables: dict) -> pd.DataFrame:
     dow  = ts.dt.dayofweek.to_numpy()
 
     pairs = list(zip(pu.tolist(), do.tolist()))
+    hour_buckets = (hour // 3).tolist()
 
     zp_med = np.array(
         [pair_median.get(p, pu_median.get(int(p[0]), global_med)) for p in pairs],
@@ -95,6 +108,11 @@ def engineer_features(df: pd.DataFrame, tables: dict) -> pd.DataFrame:
     )
     zp_logcount = np.log1p(
         np.array([pair_count.get(p, 0) for p in pairs], dtype=np.float32)
+    )
+    zp_hour_med = np.array(
+        [pair_hour_median.get((p[0], p[1], hb), pair_median.get(p, pu_median.get(int(p[0]), global_med)))
+         for p, hb in zip(pairs, hour_buckets)],
+        dtype=np.float32,
     )
     pu_med_feat = np.array(
         [pu_median.get(int(z), global_med) for z in pu], dtype=np.float32
@@ -121,6 +139,7 @@ def engineer_features(df: pd.DataFrame, tables: dict) -> pd.DataFrame:
         "zp_median":      zp_med,
         "zp_mean":        zp_mean,
         "zp_logcount":    zp_logcount,
+        "zp_hour_median": zp_hour_med,
         "pu_median":      pu_med_feat,
         "do_median":      do_med_feat,
         "passenger_count": df["passenger_count"].astype(np.int8).to_numpy(),
@@ -141,7 +160,7 @@ def main() -> None:
     print("Loading data...")
     # Always build lookup tables from full training data for accurate medians.
     print("  reading full train for lookup tables...")
-    train_full = pd.read_parquet(train_path, columns=["pickup_zone", "dropoff_zone", "duration_seconds"])
+    train_full = pd.read_parquet(train_path, columns=["pickup_zone", "dropoff_zone", "duration_seconds", "requested_at"])
     tables = build_lookup_tables(train_full)
     del train_full
 

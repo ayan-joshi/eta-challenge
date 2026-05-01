@@ -4,6 +4,8 @@ Predicting NYC Yellow Taxi trip duration in seconds given pickup zone, dropoff z
 
 **Dev MAE: ~290s | Baseline: ~351s (367s on Eval)**
 
+> Best result: 289.9s (v4 — zone-pair × hour-bucket interaction)
+
 ---
 
 ## Approach
@@ -53,6 +55,18 @@ Added `hour_sin`, `hour_cos`, `dow_sin`, `dow_cos` alongside the raw features.
 Result: 292.0s — slight regression from 290.1s. **Reverted.**
 
 **Why it didn't help:** LightGBM's leaf-wise splitting can already approximate circular boundaries through multiple splits across `hour`. The raw integer `hour` (plus `half_hour` and the binary flags) gives the model enough signal. Adding 4 more features introduced noise without meaningfully reducing the midnight discontinuity problem on this dataset.
+
+---
+
+### v4 — Zone-pair × hour-bucket interaction (Dev MAE: 289.9s)
+
+**Key insight:** The `zp_median` feature averages trip duration over all times of day. A JFK→Midtown trip is ~45 min at 2am but ~90 min in morning rush — the single median splits the difference and serves neither case well.
+
+Fix: compute a median per `(pickup_zone, dropoff_zone, hour // 3)` — 8 three-hour buckets (0-3am, 3-6am, …, 9pm-midnight). This gives the model a time-aware lookup for every route without the sparsity that per-hour buckets would cause (8 buckets × 44k pairs = ~353k keys vs 37M trips = ~105 samples/key on average).
+
+Fallback chain: `(pu, do, hour_bucket)` → `(pu, do)` → `pu_median` → global. Rare zone pairs at unusual hours gracefully fall back to the time-averaged pair median.
+
+Result: 289.9s Dev MAE. Modest improvement from 290.1s — the base `zp_median` already captures most route-level signal; time-of-day adds the margin.
 
 ---
 
