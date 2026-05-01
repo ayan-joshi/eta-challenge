@@ -2,9 +2,9 @@
 
 Predicting NYC Yellow Taxi trip duration in seconds given pickup zone, dropoff zone, timestamp, and passenger count.
 
-**Dev MAE: ~290s | Baseline: ~351s (367s on Eval)**
+**Dev MAE: ~285s | Baseline: ~351s (367s on Eval)**
 
-> Best result: 289.9s (v4 — zone-pair × hour-bucket interaction)
+> Best result: 285.3s (v5 — target winsorization at 99th percentile)
 
 ---
 
@@ -67,6 +67,16 @@ Fix: compute a median per `(pickup_zone, dropoff_zone, hour // 3)` — 8 three-h
 Fallback chain: `(pu, do, hour_bucket)` → `(pu, do)` → `pu_median` → global. Rare zone pairs at unusual hours gracefully fall back to the time-averaged pair median.
 
 Result: 289.9s Dev MAE. Modest improvement from 290.1s — the base `zp_median` already captures most route-level signal; time-of-day adds the margin.
+
+---
+
+### v5 — Target winsorization at 99th percentile (Dev MAE: 285.3s)
+
+**Key insight:** The training set (after cleaning) still contains trips up to 3 hours. The 99th percentile is ~3,992s (~66 min). These rare long trips skew every split LightGBM considers — the model wastes capacity trying to predict outliers that appear in only 1% of trips.
+
+Fix: clip `y_train` at the 99th percentile before fitting. Predictions at inference are uncapped — this is purely a training signal adjustment, not output truncation.
+
+Result: **285.3s** — a 4.6s drop from 289.9s. The biggest single gain since zone-pair target encoding. The 99th percentile (~66 min) is well above any legitimate taxi trip, so we're not hiding real signal — we're reducing noise from extreme cases that the model can't generalize from anyway.
 
 ---
 

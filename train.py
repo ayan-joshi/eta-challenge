@@ -192,8 +192,13 @@ def main() -> None:
         random_state=42,
         verbose=-1,
     )
+    # clip training targets at 99th percentile — rare 3-hour trips skew splits
+    p99 = float(np.percentile(y_train, 99))
+    print(f"  clipping targets at 99th pct: {p99:.0f}s")
+    y_train_clipped = np.clip(y_train, None, p99)
+
     t0 = time.time()
-    model.fit(X_train, y_train)
+    model.fit(X_train, y_train_clipped)
     elapsed = time.time() - t0
     print(f"  trained in {elapsed:.0f}s")
 
