@@ -80,6 +80,14 @@ Result: **285.3s** — a 4.6s drop from 289.9s. The biggest single gain since zo
 
 ---
 
+### Experiment that failed: num_leaves=255 (reverted)
+
+Doubled model capacity from 127 to 255 leaves. Result: 285.5s — 0.2s worse than 127 leaves. **Reverted.**
+
+**Why it didn't help:** At 5M training rows, 127 leaves is already enough capacity to fit the data well. More leaves at the same tree count doesn't add signal — it fragments splits across cells that don't have enough data density to improve. With a full 37M-row training set, 255 leaves might help.
+
+---
+
 ### Experiment that failed: zone centroid Euclidean distance (reverted)
 
 Downloaded the NYC TLC taxi zone shapefile and computed zone polygon centroids (NY State Plane coordinates). Added Euclidean distance between pickup and dropoff centroids as a feature.
